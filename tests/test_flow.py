@@ -577,6 +577,43 @@ def test_unverifiable_model_citations_are_removed(monkeypatch):
     assert finding["needs_verification"] is True
 
 
+def test_sales_sample_has_dispute_clause_and_keeps_existing_risk(monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "samples" / "产品销售合同_测试样本.docx"
+    passages = [{"id": str(index), **passage} for index, passage in
+                enumerate(agent.parse_document(path.read_bytes(), path.name))]
+    clause = next(passage for passage in passages if "具体处理方式由乙方单方决定" in passage["text"])
+    detected_risk = {"category": "争议处理", "severity": "high", "passage_id": clause["id"],
+                     "quote": "具体处理方式由乙方单方决定", "reason": "处理方式由对方单方决定"}
+    monkeypatch.setattr(agent, "stage", lambda *args: None)
+
+    for drafts in ([], [detected_risk]):
+        findings = agent.validate({"passages": passages, "knowledge_by_passage": {},
+                                   "findings": drafts})["findings"]
+        dispute_findings = [finding for finding in findings
+                            if finding["category"] in {"争议处理", "争议解决"}]
+        assert [finding["quote"] for finding in dispute_findings] == [f["quote"] for f in drafts]
+
+
+@pytest.mark.parametrize(("paragraphs", "expect_reminder"), [
+    (["第一条 履行期限", "服务期限为一年。"], True),
+    (["第七条 争议处理", "具体约定待补充。"], True),
+    (["第七条 争议处理……15", "目录条目，正文无相应约定。"], True),
+    (["第七条 争议处理", "第八条 其他", "变更范围由双方协商解决。"], True),
+    (["第七条 争议处理\n第八条 其他\n变更范围由双方协商解决。"], True),
+    (["第七条 纠纷处理：协商不成的，提交仲裁委员会仲裁。"], False),
+    (["争议处理\n协商未果的，向有管辖权的人民法院提起诉讼。"], False),
+])
+def test_dispute_reminder_checks_procedure_under_alternate_heading(monkeypatch, paragraphs, expect_reminder):
+    monkeypatch.setattr(agent, "stage", lambda *args: None)
+    passages = [{"id": str(index), "text": text} for index, text in enumerate(paragraphs)]
+    findings = agent.validate({"passages": passages, "knowledge_by_passage": {}, "findings": []})["findings"]
+    reminders = [finding for finding in findings if finding["category"] == "争议解决"]
+    assert bool(reminders) is expect_reminder
+    if reminders:
+        assert reminders[0]["needs_verification"] is True
+        assert reminders[0]["quote"] is None
+
+
 def test_clause_scoped_knowledge_and_citations(monkeypatch):
     from backend.retrieval import clause_sections
     from types import SimpleNamespace
