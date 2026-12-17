@@ -898,6 +898,19 @@ def test_feedback_and_repeatable_evaluation_without_changing_published_report(mo
             assert [p.id for p in db.scalars(select(Passage).where(
                 Passage.contract_id == contract_id)).all()] == original_passage_ids
 
+    from backend.models import EvaluationRun
+
+    with SessionLocal.begin() as db:
+        historical_run = db.get(EvaluationRun, first_run.json()["id"])
+        historical_metrics = {**historical_run.metrics, "metric_version": 2}
+        historical_run.metrics = historical_metrics
+
+    with TestClient(app) as restarted_client:
+        comparison = restarted_client.get(comparison_url, headers=admin).json()
+        assert comparison["baseline"]["metrics"] == historical_metrics
+        assert comparison["metrics_comparable"] is False
+        assert comparison["deltas"] == {}
+
 
 def test_evaluation_compares_approved_citation_versions():
     from backend.evaluation import score_findings
@@ -928,3 +941,23 @@ def test_shorter_valid_excerpt_is_not_a_quote_mismatch():
     assert metrics["quote_mismatch"] == 0
     assert metrics["severity_mismatch"] == 1
     assert metrics["extra_findings"] == 0
+
+
+@pytest.mark.parametrize(("candidate_quote", "expected_matches"), [
+    ("未通过验收时，乙方应退回已收款项。", 0),
+    (None, 0),
+    ("收到合规发票后三十日内付款", 1),
+    ("甲方应在收到合规发票后三十日内付款。", 1),
+])
+def test_pdf_page_alone_cannot_match_payment_findings(candidate_quote, expected_matches):
+    from backend.evaluation import compare_findings, score_findings
+
+    expected = {"category": "付款", "severity": "high", "locator": "第2页",
+                "quote": "甲方应在收到合规发票后三十日内付款。"}
+    candidate = {**expected, "quote": candidate_quote}
+
+    metrics = score_findings([expected], [candidate])
+    assert metrics["matched"] == expected_matches
+    assert metrics["missed"] == metrics["extra_findings"] == 1 - expected_matches
+    changes = compare_findings([expected], [candidate])["counts"]
+    assert changes["new"] == changes["not_reproduced"] == 1 - expected_matches

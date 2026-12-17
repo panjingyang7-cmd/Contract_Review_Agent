@@ -9,7 +9,8 @@ from .models import Contract, EvaluationCase, EvaluationRun, now
 from .execution import Execution, LeaseLost, owned_target, finish
 from .telemetry import measure
 
-METRIC_VERSION = 2
+METRIC_VERSION = 3
+PDF_PAGE_LOCATOR = re.compile(r"第\d+页")
 
 
 def _clean(value: str | None) -> str:
@@ -25,17 +26,23 @@ def match_findings(expected: list[dict], predicted: list[dict]):
     """Match findings by category and source; never let a category alone hide a miss."""
     pairs = []
     for ei, target in enumerate(expected):
+        target_quote = _clean(target.get("quote"))
+        locator = target.get("locator")
+        page_level = bool(locator and PDF_PAGE_LOCATOR.fullmatch(locator))
         for pi, actual in enumerate(predicted):
             if target["category"] != actual["category"]:
                 continue
-            same_quote = bool(_clean(target.get("quote")) and
-                              _clean(target.get("quote")) == _clean(actual.get("quote")))
-            same_locator = bool(target.get("locator") and
-                                target.get("locator") == actual.get("locator"))
-            both_unlocated = (not target.get("locator") and not actual.get("locator")
+            actual_quote = _clean(actual.get("quote"))
+            same_quote = bool(target_quote and target_quote == actual_quote)
+            matching_locator = bool(locator and locator == actual.get("locator"))
+            if matching_locator and page_level:
+                # A PDF page can contain multiple clauses of the same category.
+                matching_locator = bool(target_quote and actual_quote and
+                                        (target_quote in actual_quote or actual_quote in target_quote))
+            both_unlocated = (not locator and not actual.get("locator")
                               and _clean(target.get("reason")) == _clean(actual.get("reason")))
-            if same_quote or same_locator or both_unlocated:
-                pairs.append((int(same_quote) * 2 + int(same_locator), ei, pi))
+            if same_quote or matching_locator or both_unlocated:
+                pairs.append((int(same_quote) * 2 + int(matching_locator), ei, pi))
     used_expected, used_predicted, matched = set(), set(), []
     for _, ei, pi in sorted(pairs, reverse=True):
         if ei not in used_expected and pi not in used_predicted:
