@@ -1,5 +1,7 @@
 import json
 import hashlib
+import re
+from itertools import takewhile
 from typing import TypedDict
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,7 +13,7 @@ from .models import Review, Contract, Passage, Finding, Rule, KnowledgeDocument,
 from .parser import parse_document
 from .knowledge import retrieve_many
 from .llm import ask_json
-from .retrieval import clause_sections, clause_query
+from .retrieval import HEADING, clause_sections, clause_query
 from .config import settings
 from .execution import Execution, LeaseLost, owned_target, finish
 from .rules import applicable_rules
@@ -34,6 +36,11 @@ class ReviewState(TypedDict, total=False):
 
 
 DEFAULT_CATEGORIES = ["主体与标的", "付款", "交付", "验收", "保密", "违约责任", "争议解决"]
+DISPUTE_HEADING = re.compile(r"^[ \t]*(?:争议处理|纠纷解决|纠纷处理)[ \t]*(?:[:：]|\n|$)", re.MULTILINE)
+DISPUTE_PROCEDURE = re.compile(
+    r"协商(?:解决|处理|不成|未果)|(?:先行?|友好)协商|申请(?:调解|仲裁)|"
+    r"提交[^\n。；]{0,40}仲裁|提起诉讼|向[^\n。；]{0,40}法院起诉"
+)
 FACT_PROMPT = "你是合同信息提取助手。仅依据输入提取，不确定填空字符串。返回 JSON 对象，字段 parties, subject, amount, term, contract_type。"
 ASSESS_PROMPT = (
     "你是商务合同辅助审阅助手。仅依据给定合同片段、检查项和知识材料分析。"
@@ -184,6 +191,19 @@ def assess(state: ReviewState):
     return {"findings": found}
 
 
+def _has_alternate_dispute_clause(passages: list[dict]) -> bool:
+    for section in clause_sections(passages):
+        text = HEADING.sub("", "\n".join(p["text"] for p in section), count=1)
+        heading = DISPUTE_HEADING.search(text)
+        if not heading:
+            continue
+        body_lines = text[heading.end():].splitlines()
+        body = "\n".join(takewhile(lambda line: not HEADING.match(line), body_lines))
+        if DISPUTE_PROCEDURE.search(body):
+            return True
+    return False
+
+
 def validate(state: ReviewState):
     stage(state, "校验依据并生成草稿")
     passage_map = {p["id"]: p for p in state["passages"]}
@@ -212,13 +232,17 @@ def validate(state: ReviewState):
                                     for e in evidence], "rule_refs": refs,
                        "needs_verification": (not valid_quote and not evidence) or invalid_rule})
     # Missing categories are prompts to check, never presented as established legal defects.
-    text = "\n".join(p["text"] for p in state["passages"])
+    passages = state["passages"]
+    text = "\n".join(p["text"] for p in passages)
     for category in DEFAULT_CATEGORIES:
-        if category not in text and not any(category in f["category"] for f in output):
-            output.append({"category": category, "severity": "low", "passage_id": None,
-                           "quote": None, "reason": "未明确定位到相关条款，请人工核实是否缺漏。",
-                           "suggestion": "请核对合同是否已有对应约定。", "evidence": [],
-                           "needs_verification": True})
+        if category in text or any(category in f["category"] for f in output):
+            continue
+        if category == "争议解决" and _has_alternate_dispute_clause(passages):
+            continue
+        output.append({"category": category, "severity": "low", "passage_id": None,
+                       "quote": None, "reason": "未明确定位到相关条款，请人工核实是否缺漏。",
+                       "suggestion": "请核对合同是否已有对应约定。", "evidence": [],
+                       "needs_verification": True})
     summary = f"生成 {len(output)} 项审阅发现；全部待法务复核。"
     return {"findings": output, "summary": summary}
 
