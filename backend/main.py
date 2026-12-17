@@ -19,7 +19,7 @@ from .models import (User, Contract, Review, Passage, Finding, FindingRevision,
 from .auth import hasher, current_user, require
 from .parser import parse_document, ParseError
 from .agent import DEFAULT_CATEGORIES, provenance
-from .evaluation import score_findings, compare_findings, METRIC_VERSION
+from .evaluation import score_findings, compare_findings
 from .knowledge import index_chunks, retrieve
 from .llm import ask_json
 from .retrieval import relevant_passages
@@ -53,8 +53,7 @@ async def lifespan(app: FastAPI):
                 interrupted.error = "旧版评测在服务重启时中断，请重新运行。"
         for old_run in db.scalars(select(EvaluationRun).where(
                 EvaluationRun.status == "completed")).all():
-            if old_run.predicted_findings is not None and (
-                    not old_run.metrics or old_run.metrics.get("metric_version") != METRIC_VERSION):
+            if old_run.predicted_findings is not None and not old_run.metrics:
                 case = db.get(EvaluationCase, old_run.case_id)
                 old_run.metrics = score_findings(case.expected_findings,
                                                   old_run.predicted_findings)
