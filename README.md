@@ -166,6 +166,8 @@ cd frontend
 npm run build
 ```
 
+配置 Milvus 并下载 BGE 模型后，从项目根目录运行 `python -m scripts.check_knowledge_upload`。它用仓库内的虚构合同检查知识材料上传、向量索引、版本停用及检索，使用临时数据库和独立向量集合。
+
 更新代码后，在启动 API 和工作进程前执行 `python -m scripts.migrate_database`。已有数据的部署应先备份，并在隔离环境验证恢复。备份、恢复、租户、安全和任务队列的操作细节见 [部署与运维详解](docs/部署与运维详解.md)。
 
 更多说明：[合同类型与规则配置](docs/合同类型与规则配置.md) · [耗时与评测对比](docs/耗时与评测对比.md) · [Word 最终报告导出](docs/最终报告导出.md)。

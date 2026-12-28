@@ -85,23 +85,23 @@ def retrieve_many(db, tenant_id: str, queries: list[str], limit: int = 5) -> lis
     if not active:
         return [[] for _ in queries]
     vectors = embedder().encode(queries, normalize_embeddings=True)
+    # Apply the active-document filter before Milvus selects its top matches.
+    expression = f"tenant_id == {json.dumps(tenant_id)} and document_id in {json.dumps(active)}"
     hit_groups = milvus().search(collection_name=settings().milvus_collection,
                                  data=[vector.tolist() for vector in vectors],
                                  limit=min(30, limit * 5),
-                                 filter=f"tenant_id == {json.dumps(tenant_id)}",
-                                 output_fields=["document_id"])
+                                 filter=expression, consistency_level="Strong")
     ids = list({hit["id"] for hits in hit_groups for hit in hits})
     if not ids:
         return [[] for _ in queries]
-    chunks = db.scalars(select(KnowledgeChunk).where(KnowledgeChunk.id.in_(ids),
-                         KnowledgeChunk.tenant_id == tenant_id,
-                         KnowledgeChunk.document_id.in_(active))).all()
-    by_id = {chunk.id: chunk for chunk in chunks}
-    docs = {d.id: d for d in db.scalars(select(KnowledgeDocument).where(
-        KnowledgeDocument.id.in_([c.document_id for c in chunks]))).all()}
-    return [[{"chunk_id": by_id[i].id, "document_id": by_id[i].document_id,
-              "title": docs[by_id[i].document_id].title,
-              "version": docs[by_id[i].document_id].version,
-              "locator": by_id[i].locator, "text": by_id[i].text}
+    rows = db.execute(select(KnowledgeChunk, KnowledgeDocument)
+                      .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
+                      .where(KnowledgeChunk.id.in_(ids), KnowledgeChunk.tenant_id == tenant_id,
+                             KnowledgeDocument.tenant_id == tenant_id,
+                             KnowledgeDocument.active.is_(True))).all()
+    by_id = {chunk.id: {"chunk_id": chunk.id, "document_id": doc.id, "title": doc.title,
+                        "version": doc.version, "locator": chunk.locator, "text": chunk.text}
+             for chunk, doc in rows}
+    return [[by_id[i]
              for i in (hit["id"] for hit in hits) if i in by_id][:limit]
             for hits in hit_groups]

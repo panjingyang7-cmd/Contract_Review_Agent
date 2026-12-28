@@ -691,6 +691,7 @@ def test_chat_finds_late_contract_clause(monkeypatch):
 
 
 def test_batched_knowledge_retrieval_filters_inactive_and_other_tenants(monkeypatch):
+    import json
     import backend.knowledge as knowledge
 
     class Vector:
@@ -704,6 +705,10 @@ def test_batched_knowledge_retrieval_filters_inactive_and_other_tenants(monkeypa
     class Milvus:
         def search(self, **kwargs):
             assert len(kwargs["data"]) == 2
+            tenant_filter, document_filter = kwargs["filter"].split(" and ")
+            assert json.loads(tenant_filter.removeprefix("tenant_id == ")) == "retrieval-a"
+            assert json.loads(document_filter.removeprefix("document_id in ")) == [active_doc_id]
+            assert kwargs["consistency_level"] == "Strong"
             return [[{"id": active_id}, {"id": inactive_id}, {"id": foreign_id}],
                     [{"id": foreign_id}, {"id": active_id}]]
 
@@ -717,6 +722,7 @@ def test_batched_knowledge_retrieval_filters_inactive_and_other_tenants(monkeypa
                                                       ("retrieval-a", "失效", False),
                                                       ("retrieval-b", "他租户", True)]]
             db.add_all(docs); db.flush()
+            active_doc_id = docs[0].id
             chunks = [KnowledgeChunk(tenant_id=doc.tenant_id, document_id=doc.id,
                                      ordinal=0, locator="第1段", text=doc.title)
                       for doc in docs]
