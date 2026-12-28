@@ -4,7 +4,7 @@ import re
 from itertools import takewhile
 from typing import TypedDict
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from uuid import uuid4
 from langgraph.graph import StateGraph, START, END
 from sqlalchemy import select, delete
@@ -41,7 +41,10 @@ DISPUTE_PROCEDURE = re.compile(
     r"协商(?:解决|处理|不成|未果)|(?:先行?|友好)协商|申请(?:调解|仲裁)|"
     r"提交[^\n。；]{0,40}仲裁|提起诉讼|向[^\n。；]{0,40}法院起诉"
 )
-FACT_PROMPT = "你是合同信息提取助手。仅依据输入提取，不确定填空字符串。返回 JSON 对象，字段 parties, subject, amount, term, contract_type。"
+FACT_PROMPT = (
+    "你是合同信息提取助手。仅依据输入提取，返回 JSON 对象，字段 parties, subject, amount, term, contract_type。"
+    "所有字段都填写字符串，不确定时填写空字符串。多个合同主体在 parties 字符串中用分号分隔。"
+)
 ASSESS_PROMPT = (
     "你是商务合同辅助审阅助手。仅依据给定合同片段、检查项和知识材料分析。"
     "返回 JSON 对象 findings 数组。每项字段 category,severity(high/medium/low),"
@@ -61,6 +64,13 @@ class ContractFacts(BaseModel):
     amount: str = ""
     term: str = ""
     contract_type: str = ""
+
+    @field_validator("parties", mode="before")
+    @classmethod
+    def join_party_names(cls, value):
+        if isinstance(value, list) and all(isinstance(name, str) for name in value):
+            return "；".join(name.strip() for name in value if name.strip())
+        return value
 
 
 class RiskDraft(BaseModel):

@@ -306,6 +306,15 @@ def test_structured_output_retries_and_fails_without_fabrication(monkeypatch):
         agent.ContractFacts.model_validate({'amount':{'unknown':'not text'}})
 
 
+def test_contract_facts_accepts_party_names_as_model_list(monkeypatch):
+    monkeypatch.setattr(agent, "ask_json", lambda *_: {
+        "parties": ["甲方：示例采购公司", "  ", "乙方：示例供应商"], "amount": "100元",
+    })
+    facts = agent.structured(agent.FACT_PROMPT, "虚构合同", agent.ContractFacts)
+    assert facts["parties"] == "甲方：示例采购公司；乙方：示例供应商"
+    assert facts["amount"] == "100元"
+
+
 @pytest.mark.parametrize("return_error", [False, True])
 def test_stale_result_and_failure_cannot_overwrite_published_report(monkeypatch, return_error):
     from datetime import timedelta
